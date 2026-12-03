@@ -1,0 +1,355 @@
+<!-- === 門市地圖（由 personal.html 引入，放在「門市地址」上方）===
+     座標、備註、PM 狀態存在 Google Sheet「門市地圖」分頁（所有人共用）。
+     圖釘顏色（藍＝已 PM）優先順序：
+       ① 門市列表的「門市狀態」有值且不是「未保養」→ 藍色（以 data.xlsx 為準，不需按鈕）
+       ② 否則看本季是否按過「已PM」→ 藍色；只有本季標記的才算，所以每季第一天（1/1、4/1、7/1、10/1）起自動回到紅色 -->
+<h2 id="sm-title">
+  <button type="button" id="smToggle" aria-expanded="true" aria-controls="smBody" style="margin-right: 8px;" title="顯示／隱藏門市地圖">▼</button>
+  <span class="sm-title-text" id="smTitleText">{{ personal_page }} - 門市地圖</span>
+</h2>
+
+<div id="smBody">
+  <div class="sm-bar">
+    <label class="sm-area">區域
+      <select id="smArea"></select>
+    </label>
+    <span class="sm-legend">
+      <span class="sm-dot" style="background:#dc2626"></span>本季未 PM <b id="smCntRed">0</b>
+      <span class="sm-dot" style="background:#2563eb; margin-left:10px;"></span>本季已 PM <b id="smCntBlue">0</b>
+    </span>
+    <span class="sm-status" id="smStatus"></span>
+  </div>
+  <div class="sm-hint">藍色：門市列表的門市狀態不是「未保養」，或本季已在地圖按「已PM」（每季第一天自動回到紅色）。</div>
+  <div id="smMap" class="sm-map"><div class="sm-placeholder" id="smPlaceholder">地圖載入中…</div></div>
+  <div class="sm-fail" id="smFail" style="display:none;"></div>
+</div>
+
+<style>
+  .sm-title-text { cursor: pointer; user-select: none; }
+  .sm-bar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin: 0 0 8px 0; font-size: 14px; color: #334155; }
+  .sm-area { display: flex; align-items: center; gap: 6px; font-weight: bold; }
+  .sm-area select { padding: 6px 8px; font-size: 15px; border: 1px solid #94a3b8; border-radius: 6px; background: #fff; color: #1e293b; min-width: 160px; }
+  .sm-legend { display: inline-flex; align-items: center; gap: 4px; }
+  .sm-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; }
+  .sm-status { color: #64748b; font-size: 13px; }
+  .sm-hint { font-size: 12px; color: #64748b; margin: -2px 0 8px 0; }
+  .sm-iw-status { font-size: 13px; margin-top: 6px; }
+  .sm-status.err { color: #b91c1c; font-weight: bold; }
+  .sm-map { width: 100%; height: 520px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden; background: #f1f5f9; }
+  .sm-placeholder { height: 100%; display: flex; align-items: center; justify-content: center; color: #64748b; font-size: 15px; padding: 20px; text-align: center; line-height: 1.7; }
+  .sm-fail { margin-top: 6px; font-size: 13px; color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 8px 12px; }
+
+  /* 圖釘資訊視窗 */
+  .sm-iw { width: 260px; max-width: 70vw; font-size: 14px; color: #1e293b; line-height: 1.5; }
+  .sm-iw-title { font-weight: bold; font-size: 16px; margin-bottom: 2px; }
+  .sm-iw-addr { color: #64748b; font-size: 12px; margin-bottom: 8px; }
+  .sm-iw textarea { width: 100%; box-sizing: border-box; min-height: 64px; padding: 6px 8px; font-size: 14px; border: 1px solid #cbd5e1; border-radius: 6px; resize: vertical; font-family: inherit; }
+  .sm-iw-meta { font-size: 12px; color: #64748b; margin-top: 2px; }
+  .sm-iw-btns { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .sm-iw-btns button, .sm-iw-links button {
+    margin: 0; padding: 6px 12px; font-size: 14px; border-radius: 6px; cursor: pointer;
+    background: #fff; color: #1e293b; border: 1px solid #94a3b8;
+  }
+  .sm-iw-btns .sm-pm { background: #2563eb; color: #fff; border-color: #2563eb; }
+  .sm-iw-btns .sm-pm.done { background: #fff; color: #b91c1c; border-color: #e0a0a0; }
+  .sm-iw-btns button:disabled { opacity: .6; cursor: default; }
+  .sm-iw-pm { margin-top: 6px; font-size: 13px; font-weight: bold; }
+  .sm-iw-pm.done { color: #1d4ed8; } .sm-iw-pm.todo { color: #b91c1c; }
+  .sm-iw-links { margin-top: 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  .sm-iw-links a { color: #1d4ed8; }
+  .sm-iw-links button { padding: 2px 8px; font-size: 12px; }
+  .sm-iw-msg { font-size: 13px; margin-top: 6px; min-height: 1em; }
+  .sm-iw-msg.ok { color: #15803d; } .sm-iw-msg.err { color: #b91c1c; }
+
+  @media (max-width: 768px) {
+    .sm-map { height: 60vh; }
+    .sm-area select { font-size: 16px; }
+    .sm-bar { gap: 6px 12px; }
+  }
+</style>
+
+<script>
+  // 依記憶的收合狀態先套用（每位人員的頁面各自記憶）
+  (function () {
+    var collapsed = false;
+    try { collapsed = localStorage.getItem('pmq3.storeMap.collapsed.' + {{ personal_page|tojson }}) === '1'; } catch (e) {}
+    if (collapsed) {
+      document.getElementById('smBody').style.display = 'none';
+      var b = document.getElementById('smToggle'); b.textContent = '▶'; b.setAttribute('aria-expanded', 'false');
+    }
+  })();
+</script>
+
+<script>
+(function () {
+  const PERSON = {{ personal_page|tojson }};
+  const STORES = {{ map_stores|tojson }};
+  const MAP_KEY = {{ maps_api_key|tojson }};
+  const MAP_ID = {{ maps_map_id|tojson }};
+  const URL_STATE = {{ url_for('store_map_state')|tojson }};
+  const URL_GEO = {{ url_for('store_map_geo')|tojson }};
+  const URL_NOTE = {{ url_for('store_map_note')|tojson }};
+  const URL_PM = {{ url_for('store_map_pm')|tojson }};
+  const LOGIN_URL = {{ url_for('billing.login')|tojson }};
+  const COLLAPSE_KEY = 'pmq3.storeMap.collapsed.' + PERSON;
+  const AREA_KEY = 'pmq3.storeMap.area.' + PERSON;
+  const RED = { background: '#dc2626', borderColor: '#991b1b', glyphColor: '#ffffff' };
+  const BLUE = { background: '#2563eb', borderColor: '#1e3a8a', glyphColor: '#ffffff' };
+
+  const body = document.getElementById('smBody'), toggle = document.getElementById('smToggle');
+  const areaSel = document.getElementById('smArea'), statusEl = document.getElementById('smStatus');
+  const mapEl = document.getElementById('smMap'), failEl = document.getElementById('smFail');
+  const cntRed = document.getElementById('smCntRed'), cntBlue = document.getElementById('smCntBlue');
+
+  function setStatus(text, err) { statusEl.textContent = text || ''; statusEl.className = 'sm-status' + (err ? ' err' : ''); }
+  function placeholder(text) { mapEl.innerHTML = ''; const d = document.createElement('div'); d.className = 'sm-placeholder'; d.textContent = text; mapEl.appendChild(d); }
+  function call(url, body) {
+    return fetch(url, {
+      method: body ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store',
+      headers: Object.assign({ 'X-Requested-With': 'fetch', 'Accept': 'application/json' }, body ? { 'Content-Type': 'application/json' } : {}),
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (j) {
+        if (r.status === 401) { location.href = (j && j.login_url) || LOGIN_URL; throw new Error('登入已逾時'); }
+        if (!r.ok || !j || j.status !== 'ok') throw new Error((j && j.message) || ('伺服器錯誤（' + r.status + '）'));
+        return j;
+      });
+    }, function () { throw new Error('無法連線到伺服器'); });
+  }
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+  // ===== 區域下拉選單（依地址的行政區；門市數多的排前面）=====
+  const areaCount = {};
+  STORES.forEach(function (s) { areaCount[s.district] = (areaCount[s.district] || 0) + 1; });
+  const areas = Object.keys(areaCount).sort(function (a, b) { return areaCount[b] - areaCount[a] || a.localeCompare(b, 'zh-Hant'); });
+  function addOpt(v, t) { const o = document.createElement('option'); o.value = v; o.textContent = t; areaSel.appendChild(o); }
+  addOpt('', '全部區域（' + STORES.length + '）');
+  areas.forEach(function (a) { addOpt(a, a + '（' + areaCount[a] + '）'); });
+  const savedArea = lsGet(AREA_KEY);
+  if (savedArea && areaCount[savedArea]) areaSel.value = savedArea;
+
+  // ===== 收合 =====
+  let started = false;
+  function setCollapsed(c) {
+    body.style.display = c ? 'none' : '';
+    toggle.textContent = c ? '▶' : '▼';
+    toggle.setAttribute('aria-expanded', c ? 'false' : 'true');
+    lsSet(COLLAPSE_KEY, c ? '1' : '0');
+    if (!c && !started) start();          // 收合時不載入地圖（節省 Google 地圖載入次數）
+  }
+  function toggleMap() { setCollapsed(body.style.display !== 'none'); }
+  toggle.addEventListener('click', toggleMap);
+  document.getElementById('smTitleText').addEventListener('click', toggleMap);
+
+  // ===== 地圖 =====
+  let map, InfoWindow, AdvancedMarkerElement, PinElement, LatLngBounds, geocoder, infoWin;
+  const S = {};                   // 店編 → { store, state, marker }
+  let periodLabel = '';
+
+  function loadGoogle() {
+    if (window.google && window.google.maps && window.google.maps.importLibrary) return Promise.resolve();
+    // Google 官方的動態載入程式（只載入一次）
+    (g=>{var h,a,k,p="The Google Maps JavaScript API",c="google",l="importLibrary",q="__ib__",m=document,b=window;b=b[c]||(b[c]={});var d=b.maps||(b.maps={}),r=new Set,e=new URLSearchParams,u=()=>h||(h=new Promise(async(f,n)=>{await (a=m.createElement("script"));e.set("libraries",[...r]+"");for(k in g)e.set(k.replace(/[A-Z]/g,t=>"_"+t[0].toLowerCase()),g[k]);e.set("callback",c+".maps."+q);a.src=`https://maps.${c}apis.com/maps/api/js?`+e;d[q]=f;a.onerror=()=>h=n(Error(p+" could not load."));a.nonce=m.querySelector("script[nonce]")?.nonce||"";m.head.append(a)}));d[l]?console.warn(p+" only loads once. Ignoring:",g):d[l]=(f,...n)=>r.add(f)&&u().then(()=>d[l](f,...n))})({ key: MAP_KEY, v: "weekly", language: "zh-TW", region: "TW" });
+    return Promise.resolve();
+  }
+  window.gm_authFailure = function () {
+    placeholder('Google 地圖金鑰無效，或尚未允許此網站使用（請檢查 Google Cloud 的 API 金鑰設定）。');
+    setStatus('Google 地圖無法使用', true);
+  };
+
+  // PinElement：舊版用 .element 取得 DOM，新版本身就是元素，兩種都相容
+  function pinFor(pm) { const p = new PinElement(pm ? BLUE : RED); return p.element || p; }
+  // 是否顯示藍色：① 門市狀態不是「未保養」（以門市列表為準）② 本季已按「已PM」
+  function isBlue(it) { return !!it.store.status_done || !!it.state.pm; }
+  function posOf(m) { const p = m.position; return { lat: typeof p.lat === 'function' ? p.lat() : p.lat, lng: typeof p.lng === 'function' ? p.lng() : p.lng }; }
+
+  function updateCounts() {
+    let red = 0, blue = 0;
+    Object.keys(S).forEach(function (id) {
+      const it = S[id];
+      if (!it.marker || !visible(it.store)) return;
+      if (isBlue(it)) blue++; else red++;
+    });
+    cntRed.textContent = red; cntBlue.textContent = blue;
+  }
+  function visible(store) { return !areaSel.value || store.district === areaSel.value; }
+
+  function applyArea(fit) {
+    const bounds = new LatLngBounds(); let n = 0, last = null;
+    Object.keys(S).forEach(function (id) {
+      const it = S[id]; if (!it.marker) return;
+      const v = visible(it.store);
+      it.marker.map = v ? map : null;
+      if (v) { const p = posOf(it.marker); bounds.extend(p); n++; last = p; }
+    });
+    if (infoWin) infoWin.close();
+    if (fit) {
+      if (n === 1) { map.setCenter(last); map.setZoom(16); }
+      else if (n > 1) map.fitBounds(bounds, 40);
+    }
+    updateCounts();
+  }
+  areaSel.addEventListener('change', function () { lsSet(AREA_KEY, areaSel.value); applyArea(true); });
+
+  function addMarker(id, lat, lng) {
+    const it = S[id];
+    if (it.marker) { it.marker.position = { lat: lat, lng: lng }; return; }
+    const m = new AdvancedMarkerElement({ map: visible(it.store) ? map : null, position: { lat: lat, lng: lng },
+      title: it.store.id + ' ' + it.store.name, content: pinFor(isBlue(it)) });
+    m.addListener('click', function () { openInfo(id); });
+    m.addListener('dragend', function () { saveDragged(id); });
+    it.marker = m;
+  }
+
+  function setPinColor(id) { const it = S[id]; if (it.marker) it.marker.content = pinFor(isBlue(it)); updateCounts(); }
+
+  // ===== 資訊視窗：門市編號、名稱、備註、已PM =====
+  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function openInfo(id) {
+    const it = S[id], st = it.state, s = it.store;
+    const box = el('div', 'sm-iw');
+    box.appendChild(el('div', 'sm-iw-title', s.id + '　' + s.name));
+    box.appendChild(el('div', 'sm-iw-addr', s.addr));
+    const ta = el('textarea'); ta.placeholder = '備註（例如：後門進出、週一公休…）'; ta.maxLength = 500; ta.value = st.note || '';
+    box.appendChild(ta);
+    const noteMeta = el('div', 'sm-iw-meta', st.note_at ? '備註最後修改：' + (st.note_by || '—') + '　' + st.note_at : '');
+    box.appendChild(noteMeta);
+    const btns = el('div', 'sm-iw-btns');
+    const bNote = el('button', '', '儲存備註'); bNote.type = 'button';
+    const bPm = el('button', 'sm-pm' + (st.pm ? ' done' : ''), st.pm ? '取消本季 PM' : '✔ 已PM'); bPm.type = 'button';
+    btns.appendChild(bNote);
+    if (!s.status_done) btns.appendChild(bPm);          // 門市狀態已不是「未保養」→ 以門市列表為準，不需要按鈕
+    box.appendChild(btns);
+    let pmText, pmDone;
+    if (s.status_done) { pmDone = true; pmText = '🔵 門市狀態：' + s.status + '（依門市列表，視為已 PM）'; }
+    else if (st.pm) { pmDone = true; pmText = '🔵 本季已 PM（' + (st.pm_by || '—') + '　' + (st.pm_at || '') + '）'; }
+    else { pmDone = false; pmText = '🔴 本季尚未 PM'; }
+    box.appendChild(el('div', 'sm-iw-pm ' + (pmDone ? 'done' : 'todo'), pmText));
+    if (!s.status_done && s.status) box.appendChild(el('div', 'sm-iw-meta', '門市狀態：' + s.status));
+    const links = el('div', 'sm-iw-links');
+    const p = posOf(it.marker);
+    const a = el('a', '', '在 Google 地圖開啟／導航');
+    a.href = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(p.lat + ',' + p.lng); a.target = '_blank'; a.rel = 'noopener';
+    const bMove = el('button', '', it.marker.gmpDraggable ? '完成調整' : '調整圖釘位置'); bMove.type = 'button';
+    links.appendChild(a); links.appendChild(bMove); box.appendChild(links);
+    const msg = el('div', 'sm-iw-msg'); box.appendChild(msg);
+    function say(t, kind) { msg.textContent = t; msg.className = 'sm-iw-msg' + (kind ? ' ' + kind : ''); }
+
+    bNote.addEventListener('click', function () {
+      bNote.disabled = true; say('儲存中…');
+      const note = ta.value.trim();
+      call(URL_NOTE, { id: s.id, name: s.name, addr: s.addr, note: note }).then(function () {
+        st.note = note; st.note_by = '我'; st.note_at = '剛剛';
+        noteMeta.textContent = '備註已儲存'; say('✅ 備註已儲存', 'ok');
+      }).catch(function (e) { say('❌ ' + e.message, 'err'); }).then(function () { bNote.disabled = false; });
+    });
+    bPm.addEventListener('click', function () {
+      bPm.disabled = true; say('儲存中…');
+      const done = !st.pm;
+      call(URL_PM, { id: s.id, name: s.name, addr: s.addr, done: done }).then(function () {
+        st.pm = done; st.pm_by = done ? '我' : ''; st.pm_at = done ? '剛剛' : '';
+        setPinColor(id); openInfo(id);
+      }).catch(function (e) { say('❌ ' + e.message, 'err'); bPm.disabled = false; });
+    });
+    bMove.addEventListener('click', function () {
+      const on = !it.marker.gmpDraggable;
+      it.marker.gmpDraggable = on;
+      bMove.textContent = on ? '完成調整' : '調整圖釘位置';
+      say(on ? '請直接拖曳圖釘到正確位置，放開後會自動儲存' : '', on ? 'ok' : '');
+    });
+
+    if (!infoWin) infoWin = new InfoWindow();
+    infoWin.setContent(box);
+    infoWin.open({ map: map, anchor: it.marker });
+  }
+
+  function saveDragged(id) {
+    const it = S[id], p = posOf(it.marker), s = it.store;
+    call(URL_GEO, { items: [{ id: s.id, name: s.name, addr: s.addr, lat: p.lat, lng: p.lng, source: 'manual' }] })
+      .then(function () { it.state.lat = p.lat; it.state.lng = p.lng; it.state.source = 'manual'; it.state.geo_addr = s.addr; setStatus('✅ 已儲存 ' + s.id + ' ' + s.name + ' 的圖釘位置'); })
+      .catch(function (e) { setStatus('圖釘位置儲存失敗：' + e.message, true); });
+  }
+
+  // ===== 地址 → 座標（只對還沒有座標、或地址改過的門市；結果存回 Google Sheet 共用）=====
+  function geocodeAll(queue) {
+    const failed = []; let pending = []; let done = 0;
+    function flush() {
+      if (!pending.length) return Promise.resolve();
+      const items = pending; pending = [];
+      return call(URL_GEO, { items: items }).catch(function (e) { console.warn('座標儲存失敗', e); });
+    }
+    function next() {
+      if (!queue.length) {
+        return flush().then(function () {
+          finishStatus(failed);
+          if (done) applyArea(true);
+        });
+      }
+      const id = queue.shift(), s = S[id].store;
+      setStatus('定位門市中… ' + (done + failed.length + 1) + '／' + (done + failed.length + queue.length + 1));
+      return geocoder.geocode({ address: s.addr, region: 'TW', componentRestrictions: { country: 'TW' } }).then(function (res) {
+        const r = res && res.results && res.results[0];
+        if (!r) throw new Error('ZERO_RESULTS');
+        const loc = r.geometry.location, lat = loc.lat(), lng = loc.lng();
+        S[id].state.lat = lat; S[id].state.lng = lng; S[id].state.source = 'google'; S[id].state.geo_addr = s.addr;
+        addMarker(id, lat, lng); done++;
+        pending.push({ id: s.id, name: s.name, addr: s.addr, lat: lat, lng: lng, source: 'google' });
+        if (pending.length >= 10) return flush();
+      }).catch(function () { failed.push(s); })
+        .then(function () { return new Promise(function (ok) { setTimeout(ok, 120); }); })
+        .then(next);
+    }
+    return next();
+  }
+  function finishStatus(failed) {
+    const total = STORES.length, shown = Object.keys(S).filter(function (id) { return S[id].marker; }).length;
+    setStatus('共 ' + total + ' 家門市，已標示 ' + shown + ' 家（' + periodLabel + '）');
+    if (failed && failed.length) {
+      failEl.textContent = '以下 ' + failed.length + ' 家門市的地址無法定位，請確認 data.xlsx 的門市地址：' +
+        failed.map(function (s) { return s.id + ' ' + s.name; }).join('、');
+      failEl.style.display = '';
+    }
+  }
+
+  function start() {
+    started = true;
+    if (!STORES.length) { placeholder('沒有門市地址資料'); return; }
+    if (!MAP_KEY) { placeholder('尚未設定 Google 地圖金鑰（Render 環境變數 GOOGLE_MAPS_API_KEY），設定後即可顯示門市地圖。'); setStatus('共 ' + STORES.length + ' 家門市'); return; }
+    setStatus('載入地圖中…');
+    loadGoogle().then(function () {
+      return Promise.all([google.maps.importLibrary('maps'), google.maps.importLibrary('marker'), google.maps.importLibrary('geocoding'),
+                          google.maps.importLibrary('core')]);
+    }).then(function (libs) {
+      InfoWindow = libs[0].InfoWindow; AdvancedMarkerElement = libs[1].AdvancedMarkerElement; PinElement = libs[1].PinElement;
+      geocoder = new libs[2].Geocoder(); LatLngBounds = libs[3].LatLngBounds;
+      mapEl.innerHTML = '';
+      map = new libs[0].Map(mapEl, {
+        center: { lat: 25.04, lng: 121.45 }, zoom: 11, mapId: MAP_ID,
+        gestureHandling: 'cooperative',          // 手機上單指可捲動頁面，雙指才移動地圖
+        mapTypeControl: false, streetViewControl: false, fullscreenControl: true, clickableIcons: false
+      });
+      map.addListener('click', function () { if (infoWin) infoWin.close(); });
+      return call(URL_STATE + '?ids=' + encodeURIComponent(STORES.map(function (s) { return s.id; }).join(',')));
+    }).then(function (j) {
+      periodLabel = j.period_label || '';
+      const queue = [];
+      STORES.forEach(function (s) {
+        const st = j.stores[s.id] || { note: '', pm: false };
+        S[s.id] = { store: s, state: st, marker: null };
+        const hasPos = st.lat != null && st.lng != null;
+        if (hasPos && st.geo_addr === s.addr) addMarker(s.id, st.lat, st.lng);   // 地址沒變（含手動調整過的）→ 直接用
+        else queue.push(s.id);                                                      // 沒座標或地址改了 → 重新定位
+      });
+      applyArea(true);
+      if (queue.length) return geocodeAll(queue);
+      finishStatus([]);
+    }).catch(function (e) {
+      setStatus('門市地圖載入失敗：' + (e && e.message || e), true);
+      if (!map) placeholder('Google 地圖載入失敗，請稍後重新整理頁面。');
+    });
+  }
+
+  if (body.style.display !== 'none') start();
+})();
+</script>

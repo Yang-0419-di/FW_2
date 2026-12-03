@@ -39,6 +39,7 @@ from modules import staff as STAFF_CFG
 from modules import calendar_people
 from modules import personal_calendar
 from modules import line_api, line_bind
+from modules import store_map
 
 # 取得當前 app.py 所在的目錄，並指到 billing.db
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -68,7 +69,7 @@ login_manager = LoginManager()
 login_manager.init_app(app)
 login_manager.login_view = 'billing.login'  # 未登入時自動重定向之登入頁面路由
 
-_API_PREFIXES = ('/api/', '/sc_disk/', '/calendar/events', '/calendar/assign', '/personal_calendar/', '/billing/get_last_counts', '/billing/save_person_field')
+_API_PREFIXES = ('/api/', '/sc_disk/', '/calendar/events', '/calendar/assign', '/personal_calendar/', '/store_map/', '/billing/get_last_counts', '/billing/save_person_field')
 
 @login_manager.unauthorized_handler
 def _unauthorized():
@@ -411,6 +412,26 @@ def personal(name):
         df_unfinished.iloc[:, 0].astype(str).str.strip() == name
     ]
 
+    # 門市地圖：門市編號（A）、門市名稱（B）、門市地址（S）；行政區由地址解析
+    # 門市狀態取自門市列表（A:K），在關鍵字篩選之前讀取；狀態有值且不是「未保養」＝已保養（與門市列表的醒目標示相同規則）
+    store_status = {}
+    if '門市狀態' in df_bottom.columns:
+        for sid_raw, st in zip(df_bottom.iloc[:, 0], df_bottom['門市狀態']):
+            sid = re.sub(r'\.0$', '', str(sid_raw).strip())
+            st = '' if pd.isna(st) else str(st).strip()
+            if sid and sid.lower() != 'nan' and st.lower() != 'nan':
+                store_status[sid] = st
+    map_stores, seen = [], set()
+    for r in df_ads.itertuples(index=False):
+        sid = re.sub(r'\.0$', '', str(r[0]).strip())
+        addr = str(r[2]).strip() if len(r) > 2 else ''
+        if not sid or sid.lower() == 'nan' or sid in seen or not addr or addr.lower() == 'nan':
+            continue
+        seen.add(sid)
+        st = store_status.get(sid, '')
+        map_stores.append({'id': sid, 'name': str(r[1]).strip(), 'addr': addr, 'district': store_map.district_of(addr),
+                           'status': st, 'status_done': bool(st) and st != '未保養'})
+
     keyword = request.args.get('keyword', '').strip()
     no_data_found = False
     if keyword:
@@ -433,6 +454,9 @@ def personal(name):
         tables_bottom=df_bottom.to_dict(orient="records"),
         tables_ads=df_ads.to_dict(orient="records"),
         tables_area=df_area.to_dict(orient="records"),
+        map_stores=map_stores,
+        maps_api_key=os.environ.get('GOOGLE_MAPS_API_KEY', '').strip(),
+        maps_map_id=os.environ.get('GOOGLE_MAPS_MAP_ID', '').strip() or 'DEMO_MAP_ID',
         version=version_time,
         billing_invoice_log=False,
         home_page=False
@@ -1105,6 +1129,90 @@ def line_webhook():
         except Exception as e:
             print(f"⚠️ LINE webhook 處理失敗: {e}")
     return 'OK'
+
+
+# ====== 門市地圖（Google Sheet「門市地圖」分頁）======
+SID_RE = re.compile(r'^[0-9A-Za-z_\-]{1,20}$')
+
+
+def _sm_store(d):
+    """檢查並取出 店編／店名／地址；有問題丟出 ValueError。"""
+    sid = str(d.get('id', '')).strip()
+    if not SID_RE.match(sid):
+        raise ValueError('店編格式錯誤')
+    return sid, str(d.get('name', '')).strip()[:60], str(d.get('addr', '')).strip()[:120]
+
+
+@app.route('/store_map/state')
+@login_required
+def store_map_state():
+    ids = [x.strip() for x in request.args.get('ids', '').split(',') if SID_RE.match(x.strip())][:2000]
+    try:
+        data = store_map.state(ids, fresh=request.args.get('fresh') == '1')
+    except Exception as e:
+        print(f"⚠️ 門市地圖讀取失敗: {e}")
+        return jsonify({'status': 'error', 'message': '無法讀取門市地圖資料（Google Sheet），請稍後再試。'}), 503
+    return jsonify({'status': 'ok', 'period': store_map.current_period(), 'period_label': store_map.period_label(store_map.current_period()), 'stores': data})
+
+
+@app.route('/store_map/geo', methods=['POST'])
+@login_required
+def store_map_geo():
+    items = []
+    for it in ((request.get_json(silent=True) or {}).get('items') or [])[:200]:
+        try:
+            sid, name, addr = _sm_store(it)
+            lat, lng = float(it.get('lat')), float(it.get('lng'))
+        except (ValueError, TypeError):
+            continue
+        if not (20.5 <= lat <= 26.6 and 118.0 <= lng <= 122.5):     # 台澎金馬範圍外的座標不收
+            continue
+        items.append({'id': sid, 'name': name, 'addr': addr, 'lat': lat, 'lng': lng,
+                      'source': 'manual' if it.get('source') == 'manual' else 'google'})
+    if not items:
+        return jsonify({'status': 'error', 'message': '沒有可儲存的座標'}), 400
+    try:
+        store_map.save_geo(items)
+    except Exception as e:
+        print(f"⚠️ 門市座標寫入失敗: {e}")
+        return jsonify({'status': 'error', 'message': '座標寫入 Google Sheet 失敗'}), 502
+    return jsonify({'status': 'ok', 'saved': len(items)})
+
+
+@app.route('/store_map/note', methods=['POST'])
+@login_required
+def store_map_note():
+    d = request.get_json(silent=True) or {}
+    try:
+        sid, name, addr = _sm_store(d)
+    except ValueError as e:
+        return jsonify({'status': 'error', 'message': str(e)}), 400
+    note = str(d.get('note', '')).strip()
+    if len(note) > 500:
+        return jsonify({'status': 'error', 'message': '備註最多 500 字'}), 400
+    try:
+        store_map.save_note(sid, name, addr, note, getattr(current_user, 'username', ''))
+    except Exception as e:
+        print(f"⚠️ 門市備註寫入失敗: {e}")
+        return jsonify({'status': 'error', 'message': '備註寫入 Google Sheet 失敗，請稍後再試。'}), 502
+    return jsonify({'status': 'ok'})
+
+
+@app.route('/store_map/pm', methods=['POST'])
+@login_required
+def store_map_pm():
+    d = request.get_json(silent=True) or {}
+    try:
+        sid, name, addr = _sm_store(d)
+    except ValueError as e:
+        return jsonify({'status': 'error', 'message': str(e)}), 400
+    done = bool(d.get('done'))
+    try:
+        store_map.save_pm(sid, name, addr, done, getattr(current_user, 'username', ''))
+    except Exception as e:
+        print(f"⚠️ 門市 PM 狀態寫入失敗: {e}")
+        return jsonify({'status': 'error', 'message': 'PM 狀態寫入 Google Sheet 失敗，請稍後再試。'}), 502
+    return jsonify({'status': 'ok', 'period': store_map.current_period()})
 
 
 @app.route("/worktime")

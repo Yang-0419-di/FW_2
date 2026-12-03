@@ -137,6 +137,13 @@
 		</div>
 	{% endif %}
 
+	{% if map_stores %}
+	<!-- 門市地圖（門市地址上方） -->
+	<div class="sm-section">
+		{% include "_store_map.html" %}
+	</div>
+	{% endif %}
+
 	{% if show_ads %}
 		<h2>
 			<button onclick="toggleSection('ads-content', event)" style="margin-right: 8px;">▶</button>
