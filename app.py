@@ -413,7 +413,7 @@ def personal(name):
     ]
 
     # 門市地圖：門市編號（A）、門市名稱（B）、門市地址（S）；行政區由地址解析
-    # 門市狀態取自門市列表（A:K），在關鍵字篩選之前讀取；狀態有值且不是「未保養」＝已保養（與門市列表的醒目標示相同規則）
+    # 門市狀態取自門市列表（A:K），在關鍵字篩選之前讀取；狀態不是「未保養」（已保養的門市狀態為空白、月份欄打 V）＝已保養
     store_status = {}
     if '門市狀態' in df_bottom.columns:
         for sid_raw, st in zip(df_bottom.iloc[:, 0], df_bottom['門市狀態']):
@@ -429,8 +429,9 @@ def personal(name):
             continue
         seen.add(sid)
         st = store_status.get(sid, '')
+        # 門市列表沒有這家門市 → 沒有狀態可判斷，改看地圖上本季的「已PM」
         map_stores.append({'id': sid, 'name': str(r[1]).strip(), 'addr': addr, 'district': store_map.district_of(addr),
-                           'status': st, 'status_done': bool(st) and st != '未保養'})
+                           'status': st, 'status_done': sid in store_status and st != '未保養'})
 
     keyword = request.args.get('keyword', '').strip()
     no_data_found = False

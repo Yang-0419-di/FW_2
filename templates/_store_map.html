@@ -1,7 +1,7 @@
 <!-- === 門市地圖（由 personal.html 引入，放在「門市地址」上方）===
      座標、備註、PM 狀態存在 Google Sheet「門市地圖」分頁（所有人共用）。
      圖釘顏色（藍＝已 PM）優先順序：
-       ① 門市列表的「門市狀態」有值且不是「未保養」→ 藍色（以 data.xlsx 為準，不需按鈕）
+       ① 門市列表的「門市狀態」不是「未保養」（已保養的門市狀態為空白）→ 藍色（以 data.xlsx 為準，不需按鈕）
        ② 否則看本季是否按過「已PM」→ 藍色；只有本季標記的才算，所以每季第一天（1/1、4/1、7/1、10/1）起自動回到紅色 -->
 <h2 id="sm-title">
   <button type="button" id="smToggle" aria-expanded="true" aria-controls="smBody" style="margin-right: 8px;" title="顯示／隱藏門市地圖">▼</button>
@@ -19,7 +19,7 @@
     </span>
     <span class="sm-status" id="smStatus"></span>
   </div>
-  <div class="sm-hint">藍色：門市列表的門市狀態不是「未保養」，或本季已在地圖按「已PM」（每季第一天自動回到紅色）。</div>
+  <div class="sm-hint">藍色：門市列表已保養（門市狀態不是「未保養」），或本季已在地圖按「已PM」（每季第一天自動回到紅色）。</div>
   <div id="smMap" class="sm-map"><div class="sm-placeholder" id="smPlaceholder">地圖載入中…</div></div>
   <div class="sm-fail" id="smFail" style="display:none;"></div>
 </div>
@@ -222,7 +222,7 @@
     if (!s.status_done) btns.appendChild(bPm);          // 門市狀態已不是「未保養」→ 以門市列表為準，不需要按鈕
     box.appendChild(btns);
     let pmText, pmDone;
-    if (s.status_done) { pmDone = true; pmText = '🔵 門市狀態：' + s.status + '（依門市列表，視為已 PM）'; }
+    if (s.status_done) { pmDone = true; pmText = '🔵 門市列表已保養' + (s.status ? '（門市狀態：' + s.status + '）' : '') + '，視為已 PM'; }
     else if (st.pm) { pmDone = true; pmText = '🔵 本季已 PM（' + (st.pm_by || '—') + '　' + (st.pm_at || '') + '）'; }
     else { pmDone = false; pmText = '🔴 本季尚未 PM'; }
     box.appendChild(el('div', 'sm-iw-pm ' + (pmDone ? 'done' : 'todo'), pmText));
