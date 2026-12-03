@@ -272,6 +272,23 @@
   }
 
   // ===== 地址 → 座標（只對還沒有座標、或地址改過的門市；結果存回 Google Sheet 共用）=====
+  // 使用回呼（callback）寫法：各版本的 Google 地圖都支援；新版若同時回傳 Promise，也把它的錯誤吃掉避免重複報錯
+  let geoDenied = '';
+  function geocodeOne(addr) {
+    return new Promise(function (resolve, reject) {
+      let ret;
+      try {
+        ret = geocoder.geocode({ address: addr, region: 'TW', componentRestrictions: { country: 'TW' } }, function (results, status) {
+          if (status === 'OK' && results && results[0]) resolve(results[0]);
+          else {
+            if (status === 'REQUEST_DENIED' || status === 'OVER_QUERY_LIMIT') geoDenied = status;
+            reject(new Error(status || 'ZERO_RESULTS'));
+          }
+        });
+      } catch (e) { reject(e); return; }
+      if (ret && typeof ret.catch === 'function') ret.catch(function () {});
+    });
+  }
   function geocodeAll(queue) {
     const failed = []; let pending = []; let done = 0;
     function flush() {
@@ -288,9 +305,7 @@
       }
       const id = queue.shift(), s = S[id].store;
       setStatus('定位門市中… ' + (done + failed.length + 1) + '／' + (done + failed.length + queue.length + 1));
-      return geocoder.geocode({ address: s.addr, region: 'TW', componentRestrictions: { country: 'TW' } }).then(function (res) {
-        const r = res && res.results && res.results[0];
-        if (!r) throw new Error('ZERO_RESULTS');
+      return geocodeOne(s.addr).then(function (r) {
         const loc = r.geometry.location, lat = loc.lat(), lng = loc.lng();
         S[id].state.lat = lat; S[id].state.lng = lng; S[id].state.source = 'google'; S[id].state.geo_addr = s.addr;
         addMarker(id, lat, lng); done++;
@@ -305,6 +320,13 @@
   function finishStatus(failed) {
     const total = STORES.length, shown = Object.keys(S).filter(function (id) { return S[id].marker; }).length;
     setStatus('共 ' + total + ' 家門市，已標示 ' + shown + ' 家（' + periodLabel + '）');
+    if (geoDenied) {
+      failEl.textContent = geoDenied === 'REQUEST_DENIED'
+        ? '⚠️ Google 拒絕地址轉座標：請確認 Google Cloud 已啟用「Geocoding API」，且 API 金鑰的「API 限制」有勾選它。設定好後重新整理頁面即可。'
+        : '⚠️ 地址轉座標超過 Google 的使用額度，請稍後再重新整理頁面。';
+      failEl.style.display = '';
+      return;
+    }
     if (failed && failed.length) {
       failEl.textContent = '以下 ' + failed.length + ' 家門市的地址無法定位，請確認 data.xlsx 的門市地址：' +
         failed.map(function (s) { return s.id + ' ' + s.name; }).join('、');
@@ -312,15 +334,18 @@
     }
   }
 
+  let step = '';
   function start() {
     started = true;
     if (!STORES.length) { placeholder('沒有門市地址資料'); return; }
     if (!MAP_KEY) { placeholder('尚未設定 Google 地圖金鑰（Render 環境變數 GOOGLE_MAPS_API_KEY），設定後即可顯示門市地圖。'); setStatus('共 ' + STORES.length + ' 家門市'); return; }
     setStatus('載入地圖中…');
+    step = '載入 Google 地圖程式';
     loadGoogle().then(function () {
       return Promise.all([google.maps.importLibrary('maps'), google.maps.importLibrary('marker'), google.maps.importLibrary('geocoding'),
                           google.maps.importLibrary('core')]);
     }).then(function (libs) {
+      step = '建立地圖';
       InfoWindow = libs[0].InfoWindow; AdvancedMarkerElement = libs[1].AdvancedMarkerElement; PinElement = libs[1].PinElement;
       geocoder = new libs[2].Geocoder(); LatLngBounds = libs[3].LatLngBounds;
       mapEl.innerHTML = '';
@@ -330,6 +355,7 @@
         mapTypeControl: false, streetViewControl: false, fullscreenControl: true, clickableIcons: false
       });
       map.addListener('click', function () { if (infoWin) infoWin.close(); });
+      step = '讀取門市資料';
       return call(URL_STATE + '?ids=' + encodeURIComponent(STORES.map(function (s) { return s.id; }).join(',')));
     }).then(function (j) {
       periodLabel = j.period_label || '';
@@ -341,11 +367,14 @@
         if (hasPos && st.geo_addr === s.addr) addMarker(s.id, st.lat, st.lng);   // 地址沒變（含手動調整過的）→ 直接用
         else queue.push(s.id);                                                      // 沒座標或地址改了 → 重新定位
       });
+      step = '標示圖釘';
       applyArea(true);
+      step = '地址轉座標';
       if (queue.length) return geocodeAll(queue);
       finishStatus([]);
     }).catch(function (e) {
-      setStatus('門市地圖載入失敗：' + (e && e.message || e), true);
+      console.error('門市地圖載入失敗（' + step + '）', e);
+      setStatus('門市地圖載入失敗（' + step + '）：' + (e && e.message || e), true);
       if (!map) placeholder('Google 地圖載入失敗，請稍後重新整理頁面。');
     });
   }
