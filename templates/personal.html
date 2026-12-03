@@ -38,7 +38,14 @@
         </div>
     {% endif %}
 
-    <!-- 個人行事曆（季保養進度下方） -->
+    <!-- 門市地圖（季保養進度下方、個人行事曆上方） -->
+    {% if map_stores %}
+    <div class="sm-section">
+        {% include "_store_map.html" %}
+    </div>
+    {% endif %}
+
+    <!-- 個人行事曆（門市地圖下方） -->
     <div class="pc-section">
         {% include "_personal_calendar.html" %}
     </div>
@@ -135,13 +142,6 @@
 			</table>
 
 		</div>
-	{% endif %}
-
-	{% if map_stores %}
-	<!-- 門市地圖（門市地址上方） -->
-	<div class="sm-section">
-		{% include "_store_map.html" %}
-	</div>
 	{% endif %}
 
 	{% if show_ads %}
