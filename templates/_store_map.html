@@ -13,6 +13,11 @@
     <label class="sm-area">區域
       <select id="smArea"></select>
     </label>
+    <div class="sm-search">
+      <input type="search" id="smSearch" placeholder="🔍 搜尋門市（店名或店編，不用全名）" autocomplete="off"
+             role="combobox" aria-expanded="false" aria-controls="smResults" aria-autocomplete="list">
+      <ul id="smResults" class="sm-results" role="listbox" hidden></ul>
+    </div>
     <span class="sm-legend">
       <span class="sm-dot" style="background:#dc2626"></span>本季未 PM <b id="smCntRed">0</b>
       <span class="sm-dot" style="background:#2563eb; margin-left:10px;"></span>本季已 PM <b id="smCntBlue">0</b>
@@ -30,6 +35,17 @@
   .sm-bar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin: 0 0 8px 0; font-size: 14px; color: #334155; }
   .sm-area { display: flex; align-items: center; gap: 6px; font-weight: bold; }
   .sm-area select { padding: 6px 8px; font-size: 15px; border: 1px solid #94a3b8; border-radius: 6px; background: #fff; color: #1e293b; min-width: 160px; }
+  .sm-search { position: relative; flex: 0 1 300px; min-width: 200px; }
+  .sm-search input { width: 100%; box-sizing: border-box; padding: 7px 10px; font-size: 15px; border: 1px solid #94a3b8; border-radius: 6px; }
+  .sm-results { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 50; list-style: none; margin: 0; padding: 4px 0;
+    background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.15); max-height: 320px; overflow-y: auto; }
+  .sm-results li { padding: 8px 12px; cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .sm-results li.active, .sm-results li:hover { background: #eff6ff; }
+  .sm-results li .rid { font-weight: bold; color: #1e293b; min-width: 3.5em; }
+  .sm-results li .rname { flex: 1 1 auto; color: #1e293b; }
+  .sm-results li .rarea { color: #64748b; font-size: 12px; white-space: nowrap; }
+  .sm-results li mark { background: #fde68a; color: inherit; padding: 0; }
+  .sm-results li.empty { color: #64748b; cursor: default; background: none; }
   .sm-legend { display: inline-flex; align-items: center; gap: 4px; }
   .sm-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; }
   .sm-status { color: #64748b; font-size: 13px; }
@@ -65,6 +81,8 @@
   @media (max-width: 768px) {
     .sm-map { height: 60vh; }
     .sm-area select { font-size: 16px; }
+    .sm-search { flex: 1 1 100%; }
+    .sm-search input { font-size: 16px; }
     .sm-bar { gap: 6px 12px; }
   }
 </style>
@@ -271,6 +289,93 @@
       .then(function () { it.state.lat = p.lat; it.state.lng = p.lng; it.state.source = 'manual'; it.state.geo_addr = s.addr; setStatus('✅ 已儲存 ' + s.id + ' ' + s.name + ' 的圖釘位置'); })
       .catch(function (e) { setStatus('圖釘位置儲存失敗：' + e.message, true); });
   }
+
+  // ===== 門市搜尋（模糊比對：店編／店名；字不用連續，依序出現即可）=====
+  const searchEl = document.getElementById('smSearch'), resultsEl = document.getElementById('smResults');
+  let results = [], activeIdx = -1;
+  function norm(t) { return String(t || '').toLowerCase().replace(/\s+/g, ''); }
+  function scoreOf(s, q) {
+    const id = norm(s.id), name = norm(s.name);
+    if (id === q) return 100;
+    if (id.startsWith(q) || name.startsWith(q)) return 80;
+    if (id.indexOf(q) >= 0 || name.indexOf(q) >= 0) return 60;
+    // 依序出現：例如「五泰」→「五股成泰店」
+    let i = 0; for (const ch of name) { if (ch === q[i]) i++; if (i === q.length) return 30; }
+    return 0;
+  }
+  function highlight(text, q) {
+    // 把相符的字標起來（連續相符整段標示，否則逐字標示）
+    const frag = document.createDocumentFragment(), t = String(text);
+    const pos = t.toLowerCase().indexOf(q);
+    if (pos >= 0) {
+      frag.appendChild(document.createTextNode(t.slice(0, pos)));
+      const m = document.createElement('mark'); m.textContent = t.slice(pos, pos + q.length); frag.appendChild(m);
+      frag.appendChild(document.createTextNode(t.slice(pos + q.length)));
+      return frag;
+    }
+    let i = 0;
+    for (const ch of t) {
+      if (i < q.length && ch.toLowerCase() === q[i]) { const m = document.createElement('mark'); m.textContent = ch; frag.appendChild(m); i++; }
+      else frag.appendChild(document.createTextNode(ch));
+    }
+    return frag;
+  }
+  function closeResults() { resultsEl.hidden = true; searchEl.setAttribute('aria-expanded', 'false'); activeIdx = -1; }
+  function renderResults() {
+    const q = norm(searchEl.value);
+    resultsEl.innerHTML = '';
+    if (!q) { closeResults(); return; }
+    results = STORES.map(function (s) { return { s: s, sc: scoreOf(s, q) }; })
+      .filter(function (x) { return x.sc > 0; })
+      .sort(function (a, b) { return b.sc - a.sc || a.s.name.length - b.s.name.length; })
+      .slice(0, 12).map(function (x) { return x.s; });
+    if (!results.length) {
+      const li = document.createElement('li'); li.className = 'empty'; li.textContent = '找不到符合的門市'; resultsEl.appendChild(li);
+    }
+    results.forEach(function (s, i) {
+      const li = document.createElement('li'); li.setAttribute('role', 'option'); li.dataset.i = i;
+      const it = S[s.id];
+      const dot = document.createElement('span'); dot.className = 'sm-dot';
+      dot.style.background = it && it.marker ? (isBlue(it) ? '#2563eb' : '#dc2626') : '#cbd5e1';
+      const rid = document.createElement('span'); rid.className = 'rid'; rid.appendChild(highlight(s.id, q));
+      const rn = document.createElement('span'); rn.className = 'rname'; rn.appendChild(highlight(s.name, q));
+      const ra = document.createElement('span'); ra.className = 'rarea'; ra.textContent = s.district + (it && it.marker ? '' : '（無法定位）');
+      li.appendChild(dot); li.appendChild(rid); li.appendChild(rn); li.appendChild(ra);
+      li.addEventListener('mousedown', function (e) { e.preventDefault(); pick(i); });   // mousedown：搶在輸入框失焦前觸發
+      resultsEl.appendChild(li);
+    });
+    activeIdx = results.length ? 0 : -1; markActive();
+    resultsEl.hidden = false; searchEl.setAttribute('aria-expanded', 'true');
+  }
+  function markActive() {
+    [].forEach.call(resultsEl.children, function (li, i) { li.classList.toggle('active', i === activeIdx); });
+    const a = resultsEl.children[activeIdx]; if (a && a.scrollIntoView) a.scrollIntoView({ block: 'nearest' });
+  }
+  function pick(i) {
+    const s = results[i]; if (!s) return;
+    closeResults(); searchEl.value = s.id + ' ' + s.name; searchEl.blur();
+    focusStore(s.id);
+  }
+  function focusStore(id) {
+    const it = S[id];
+    if (!map || !it) return;
+    if (!it.marker) { setStatus(id + ' ' + it.store.name + ' 的地址無法定位，地圖上沒有圖釘', true); return; }
+    if (!visible(it.store)) { areaSel.value = it.store.district; lsSet(AREA_KEY, areaSel.value); applyArea(false); }
+    map.setZoom(17); map.panTo ? map.panTo(posOf(it.marker)) : map.setCenter(posOf(it.marker));
+    openInfo(id);
+    if (mapEl.scrollIntoView) mapEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  searchEl.addEventListener('input', renderResults);
+  searchEl.addEventListener('focus', function () { if (searchEl.value.trim()) { searchEl.select(); renderResults(); } });
+  searchEl.addEventListener('blur', function () { setTimeout(function () { if (document.activeElement !== searchEl) closeResults(); }, 120); });
+  searchEl.addEventListener('keydown', function (e) {
+    if (e.isComposing) return;                       // 注音輸入選字中不攔截
+    if (resultsEl.hidden && e.key === 'ArrowDown') { renderResults(); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (results.length) { activeIdx = (activeIdx + 1) % results.length; markActive(); } }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (results.length) { activeIdx = (activeIdx - 1 + results.length) % results.length; markActive(); } }
+    else if (e.key === 'Enter') { e.preventDefault(); if (activeIdx >= 0) pick(activeIdx); }
+    else if (e.key === 'Escape') { closeResults(); }
+  });
 
   // ===== 地址 → 座標（只對還沒有座標、或地址改過的門市；結果存回 Google Sheet 共用）=====
   // 使用回呼（callback）寫法：各版本的 Google 地圖都支援；新版若同時回傳 Promise，也把它的錯誤吃掉避免重複報錯
