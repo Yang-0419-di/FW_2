@@ -1,4 +1,4 @@
-===== SNAPSHOT 2026-12-03 12:27:25 =====
+===== SNAPSHOT 2026-12-04 17:12:45 =====
 Python 3.10.11 / Windows 10
 yt-dlp==2026.8.19
 bgutil-ytdlp-pot-provider (未安裝)
@@ -96,7 +96,7 @@ if __name__ == "__main__":
         print(f"❌ 錯誤：{e}")
         sys.exit(1)
 
-===== FILE: app.py (lines=1362, sha=58b53288) =====
+===== FILE: app.py (lines=1368, sha=084b5eeb) =====
 # 1. Python 標準庫 (Standard Library)
 import base64
 from datetime import datetime, timezone, timedelta
@@ -201,7 +201,12 @@ app.register_blueprint(billing_bp)
 # ====== 人員設定提供給所有模板（modules/staff.py 為唯一來源）======
 @app.context_processor
 def inject_staff():
-    return {'STAFF': STAFF_CFG.STAFF, 'STAFF_DEFAULT_COLOR': STAFF_CFG.DEFAULT_COLOR, 'STAFF_PAST_COLOR': STAFF_CFG.PAST_COLOR}
+    # 依台灣時間的月份判斷季別：1–3 月 Q1、4–6 月 Q2、7–9 月 Q3、10–12 月 Q4
+    #   PMQ_LABEL     ：本季（置頂標題用），例如 12 月 → PMQ4
+    #   PMQ_PREV_LABEL：上一季（補單門市用），例如 12 月 → PMQ3；1–3 月 → PMQ4（前一年第 4 季）
+    q = (store_map.now_tw().month - 1) // 3 + 1
+    return {'STAFF': STAFF_CFG.STAFF, 'STAFF_DEFAULT_COLOR': STAFF_CFG.DEFAULT_COLOR, 'STAFF_PAST_COLOR': STAFF_CFG.PAST_COLOR,
+            'PMQ_LABEL': f'PMQ{q}', 'PMQ_PREV_LABEL': f'PMQ{4 if q == 1 else q - 1}'}
 
 # ====== 字型設定（支援中文） ======
 font_path = os.path.join(BASE_DIR, "fonts", "NotoSansCJKtc-Regular.otf")
@@ -512,7 +517,7 @@ def personal(name):
     ]
 
     # 門市地圖：門市編號（A）、門市名稱（B）、門市地址（S）；行政區由地址解析
-    # 門市狀態取自門市列表（A:K），在關鍵字篩選之前讀取；狀態有值且不是「未保養」＝已保養（與門市列表的醒目標示相同規則）
+    # 門市狀態取自門市列表（A:K），在關鍵字篩選之前讀取；狀態不是「未保養」（已保養的門市狀態為空白、月份欄打 V）＝已保養
     store_status = {}
     if '門市狀態' in df_bottom.columns:
         for sid_raw, st in zip(df_bottom.iloc[:, 0], df_bottom['門市狀態']):
@@ -528,8 +533,9 @@ def personal(name):
             continue
         seen.add(sid)
         st = store_status.get(sid, '')
+        # 門市列表沒有這家門市 → 沒有狀態可判斷，改看地圖上本季的「已PM」
         map_stores.append({'id': sid, 'name': str(r[1]).strip(), 'addr': addr, 'district': store_map.district_of(addr),
-                           'status': st, 'status_done': bool(st) and st != '未保養'})
+                           'status': st, 'status_done': sid in store_status and st != '未保養'})
 
     keyword = request.args.get('keyword', '').strip()
     no_data_found = False
@@ -7519,7 +7525,7 @@ def main():
 if __name__ == "__main__": main()
 
 
-===== FILE: pm_app.py (lines=1289, sha=31acf9d7) =====
+===== FILE: pm_app.py (lines=1204, sha=0c2ade3d) =====
 #!/usr/bin/env python3
 """PM 保養管理（本機版）：直接讀寫 data.xlsx，不需要開 Excel，也不需要安裝任何套件。
 用法：python pm_app.py        → 瀏覽器自動開啟 http://127.0.0.1:8765/
@@ -7574,7 +7580,7 @@ EIP_SCRIPT = _p(CFG["eip_script"]); GIT_DIR = _p(CFG["git_dir"]) if CFG.get("git
 
 
 def _code_ver():
-    try: return "|".join(f"{os.path.getmtime(os.path.join(BASE, f)):.0f}:{os.path.getsize(os.path.join(BASE, f))}" for f in ("pm_app.py", "index.html", "pm_core.py", "pm_merge.py", "git_publish.py", "pm_oneclick.js"))
+    try: return "|".join(f"{os.path.getmtime(os.path.join(BASE, f)):.0f}:{os.path.getsize(os.path.join(BASE, f))}" for f in ("pm_app.py", "index.html", "pm_core.py", "pm_merge.py", "git_publish.py"))
     except OSError: return ""
 CODE_VER = _code_ver()
 
@@ -7584,7 +7590,7 @@ class HB:                       # 網頁心跳：關掉網頁就自動結束程�
 
 
 def busy_now():
-    return bool((S.job and not S.job.get("done")) or EIP.running or G.running or O.running)
+    return bool((S.job and not S.job.get("done")) or EIP.running or G.running)
 
 
 def auto_exit_watch():
@@ -7665,6 +7671,25 @@ def sid(v): return "" if v is None else (str(int(v)) if isinstance(v, float) and
 
 
 # ---------- 讀取檢視 ----------
+def report_history():
+    """IM 分頁：B 欄＝維修、X 欄（離場時間）依日曆季（Q1＝1～3月…）統計各年各季件數，條件與首頁「本季報修累計」公式相同。"""
+    sx = S.book.sheet("IM"); cnt = {}; bad = 0
+    for r, row in sx.rows.items():
+        if r < 2: continue
+        b = row.cells.get(2)
+        if b is None or str(cxv(S.book, b) or "").strip() != "維修": continue
+        x = row.cells.get(24); v = cxv(S.book, x) if x is not None else None
+        if is_num(v): d = from_serial(v)
+        else:
+            m = re.match(r"\s*(\d{4})[/-](\d{1,2})[/-](\d{1,2})", str(v or ""))
+            if not m: bad += 1; continue
+            d = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        k = (d.year, (d.month - 1) // 3 + 1); cnt[k] = cnt.get(k, 0) + 1
+    years = sorted({y for y, _ in cnt})
+    return dict(years=years, data={str(y): [cnt.get((y, q), 0) for q in (1, 2, 3, 4)] for y in years}, nodate=bad,
+                today=datetime.date.today().isoformat())
+
+
 def view_overview():
     g = lambda sh, r, c: cached(sh, r, c); out = dict(file=DATA, version=g(HP, 1, 7), pending=len(S.pending), base_ready=S.base_ready, status=S.status)
     out["home"] = dict(quarter=g(HP, 2, 1), stores=g(HP, 6, 1), closed=g(HP, 6, 2), new=g(HP, 6, 3), deco=g(HP, 6, 4), pause=g(HP, 6, 5),
@@ -8558,104 +8583,6 @@ def git_publish(d):
     threading.Thread(target=run_git, args=(d,), daemon=True).start(); return "已開始發佈"
 
 
-# ---------- 一鍵執行：EIP 下載（當月）→ 資料更新（當月）→ Git 發佈（不再確認）----------
-# 給「確定資料沒問題」時使用。任何一步失敗就停止，後面的步驟不會執行：
-#   下載失敗 → 不更新、不發佈；更新失敗 → data.xlsx 不會被寫入（run_update 本身會還原）、不發佈；
-#   Git 檢查有「阻擋」項目（不是 Git 倉庫、遠端／分支不符、備份檔要被提交）→ 不發佈。
-#   Git 檢查的「警告」（例如正式環境倉庫）在一鍵執行中不再詢問，只記錄在紀錄裡。
-class O:
-    running = False; done = False; ok = False; error = ""; log = []; stage = ""; started = 0.0; finished = 0.0; month = ""
-
-
-ONECLICK_BLOCKED = ("/api/update/run", "/api/save", "/api/discard", "/api/reload", "/api/eip/start", "/api/git/preflight", "/api/git/publish")
-
-
-def oneclick_state():
-    return dict(running=O.running, done=O.done, ok=O.ok, error=O.error, log=O.log[-400:], stage=O.stage, month=O.month or datetime.date.today().strftime("%Y%m"),
-                elapsed=int((time.time() if O.running else (O.finished or O.started)) - O.started) if O.started else 0,
-                git_enabled=bool(CFG.get("git_enabled")), env_user=bool(os.environ.get("EIP_USER")), env_pass=bool(os.environ.get("EIP_PASS")),
-                pending=len(S.pending), ready=S.ready)
-
-
-def _olog(msg): O.log.append(msg)
-
-
-def _ostage(name): O.stage = name; _olog(f"[{time.strftime('%H:%M:%S')}] ===== {name} =====")
-
-
-def oneclick_start(d):
-    if not CFG.get("git_enabled"): raise ValueError("Git 功能目前是關閉的（pm_config.json 的 git_enabled 為 false），一鍵執行無法發佈。")
-    if O.running: raise ValueError("一鍵執行已在進行中")
-    if not S.ready: raise ValueError("資料尚未載入完成，請稍候再按")
-    if busy_now(): raise ValueError("目前有其他作業（儲存／資料更新／下載／發佈）進行中，請等它完成再按")
-    if S.pending: raise ValueError(f"還有 {len(S.pending)} 項手動修改尚未儲存。一鍵執行不會替你儲存手動修改，請先到「儲存」分頁處理後再按。")
-    if not os.path.exists(EIP_SCRIPT): raise ValueError(f"找不到下載程式：{EIP_SCRIPT}")
-    if not (d.get("user") or os.environ.get("EIP_USER")) or not (d.get("password") or os.environ.get("EIP_PASS")):
-        raise ValueError("需要 EIP 帳號密碼：請在一鍵執行區塊輸入（只用於這次下載、不會存檔），或先設定環境變數 EIP_USER / EIP_PASS")
-    O.running = True; O.done = False; O.ok = False; O.error = ""; O.stage = "準備中"; O.started = time.time(); O.finished = 0.0
-    O.month = datetime.date.today().strftime("%Y%m")
-    O.log = [f"[{time.strftime('%H:%M:%S')}] 一鍵執行開始（資料月份 {O.month}）"]
-    threading.Thread(target=run_oneclick, args=({"user": d.get("user", ""), "password": d.get("password", "")},), daemon=True).start()
-    return "已開始一鍵執行"
-
-
-def run_oneclick(cred):
-    try:
-        # ① EIP 下載（Excel_Edge.py 本身就是下載當月）
-        _ostage("① 下載當月 EIP 報表")
-        eip_start(cred); seen = 0
-        while True:
-            lines = EIP.log[seen:]; seen += len(lines)
-            for t in lines: _olog("  " + t)
-            if not EIP.running and EIP.rc is not None: break
-            time.sleep(1)
-        for t in EIP.log[seen:]: _olog("  " + t)
-        if EIP.rc != 0: raise RuntimeError(f"下載失敗（代碼 {EIP.rc}），已停止；沒有更新資料，也沒有發佈。")
-
-        # ② 資料更新（月份＝當月；過濾規則用預設值）
-        _ostage(f"② 資料更新（月份 {O.month}）")
-        S.job = dict(log=[], step="", done=False, ok=False, error="", title="一鍵執行：資料更新")
-        run_update({"tags": O.month})
-        J = S.job
-        for t in J["log"]: _olog("  " + t)
-        if not J["ok"]: raise RuntimeError("資料更新失敗，已停止；沒有發佈。原因：" + (J["error"] or "不明"))
-
-        # ③ Git 發佈（不再確認）
-        _ostage("③ Git 發佈")
-        f = git_preflight({})
-        for k, v in (f.get("facts") or {}).items(): _olog(f"  {k}：{v}")
-        for w in f.get("warnings", []): _olog(f"  {w}（一鍵執行：不再詢問，繼續）")
-        if not f.get("ok"): raise RuntimeError("Git 檢查未通過，沒有發佈：\n" + "\n".join(f.get("blockers", [])))
-        if not f.get("files"):
-            _olog("  沒有任何檔案變更（當月沒有新資料），不需要發佈。")
-            O.ok = True; _ostage("完成（沒有新資料，未發佈）"); return
-        G.running = True; G.done = False; G.ok = False; G.error = ""; G.token = None
-        G.log = [f"[{time.strftime('%H:%M:%S')}] 一鍵執行：開始發佈（版本 {f['version']}）"]
-        def glog(m): G.log.append(m); _olog("  " + m)
-        try:
-            GIT.execute(GIT_DIR, f["version"], glog)
-            G.ok = True; glog("✅ 已推送。Render 會依 GitHub 更新自動重新部署。")
-        except Exception as e:
-            G.error = str(e); glog("❌ " + str(e)); raise RuntimeError("Git 發佈失敗：" + str(e))
-        finally:
-            G.running = False; G.done = True
-        O.ok = True; _ostage("完成")
-    except Exception as e:
-        O.error = str(e); _olog("❌ " + str(e)); S.err = traceback.format_exc()
-    finally:
-        O.running = False; O.done = True; O.finished = time.time()
-
-
-def index_html():
-    """送出管理介面；自動掛上一鍵執行的介面程式（不修改 index.html 本身）。"""
-    b = open(os.path.join(BASE, "index.html"), "rb").read()
-    if os.path.exists(os.path.join(BASE, "pm_oneclick.js")):
-        tag = b'<script src="/pm_oneclick.js?v=' + str(int(os.path.getmtime(os.path.join(BASE, "pm_oneclick.js")))).encode() + b'"></script>'
-        i = b.lower().rfind(b"</body>")
-        b = b[:i] + tag + b[i:] if i >= 0 else b + tag
-    return b
-
-
 # ---------- HTTP ----------
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -8673,14 +8600,13 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             u = urllib.parse.urlparse(self.path); p = u.path; q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
-            if p == "/": return self.send(200, index_html(), "text/html; charset=utf-8")
-            if p == "/pm_oneclick.js": return self.send(200, open(os.path.join(BASE, "pm_oneclick.js"), "rb").read(), "application/javascript; charset=utf-8")
-            if p == "/api/oneclick/state": return self.send(200, oneclick_state())
+            if p == "/": return self.send(200, open(os.path.join(BASE, "index.html"), "rb").read(), "text/html; charset=utf-8")
             if p == "/api/ping": return self.send(200, {"pm": True, "ver": CODE_VER})
             if p == "/api/state": return self.send(200, dict(ready=S.ready, status=S.status, base_ready=S.base_ready, pending=list(S.pending), job=S.job, file=DATA))
             if not self.need_ready(): return
             with S.lock:
                 if p == "/api/overview": return self.send(200, view_overview())
+                if p == "/api/report_history": return self.send(200, report_history())
                 if p == "/api/stores": return self.send(200, view_stores())
                 if p == "/api/store": return self.send(200, view_store(urllib.parse.unquote(q.get("id", ""))))
                 if p == "/api/events": return self.send(200, view_events())
@@ -8706,7 +8632,6 @@ class H(BaseHTTPRequestHandler):
             d = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"); p = self.path
             if p == "/api/hb": HB.last = time.time(); HB.seen = True; return self.send(200, {"ok": True})
             if p == "/api/bye": HB.bye = time.time(); return self.send(200, {"ok": True})
-            if O.running and (p in ONECLICK_BLOCKED or p.startswith("/api/op/")): return self.send(409, {"error": "一鍵執行進行中，請等它完成"})
             if p == "/api/open_xlsx":
                 if not os.path.exists(DATA): return self.send(404, {"error": "找不到 data.xlsx"})
                 try:
@@ -8716,7 +8641,6 @@ class H(BaseHTTPRequestHandler):
                 except Exception as e: return self.send(500, {"error": "無法開啟：" + str(e)})
                 return self.send(200, {"ok": True, "path": DATA})
             if p == "/api/quit":
-                if O.running: return self.send(409, {"error": "一鍵執行進行中，請等它完成再結束程式"})
                 if S.job and not S.job.get("done"): return self.send(409, {"error": "儲存／更新進行中，請等它完成再結束程式"})
                 if G.running: return self.send(409, {"error": "Git 發佈進行中，請等它完成"})
                 if EIP.running: eip_cancel()
@@ -8724,7 +8648,6 @@ class H(BaseHTTPRequestHandler):
             if p == "/api/reload":
                 if S.job and not S.job.get("done"): return self.send(409, {"error": "儲存進行中"})
                 load_all(); return self.send(200, {"ok": True})
-            if p == "/api/oneclick/start": return self.send(200, {"ok": True, "msg": oneclick_start(d)})
             if p == "/api/eip/start": return self.send(200, {"ok": True, "msg": eip_start(d)})
             if p == "/api/eip/cancel": return self.send(200, {"ok": True, "msg": eip_cancel()})
             if p == "/api/git/preflight": return self.send(200, git_preflight(d))
@@ -8807,8 +8730,6 @@ def main():
 
 
 if __name__ == "__main__": main()
-
-
 
 
 ===== FILE: pm_core.py (lines=308, sha=5f47daa3) =====
@@ -12466,7 +12387,7 @@ def apply_stamps(book, todo):
 {% endblock %}
 
 
-===== FILE: index.html (lines=324, sha=560fdab1) =====
+===== FILE: index.html (lines=333, sha=8908b4bf) =====
 <!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PM 保養管理</title>
 <style>
 #ptt{table-layout:fixed;width:100%;min-width:900px}#ptt th{position:sticky;top:0;background:#fff;z-index:2;vertical-align:top}#ptt td{padding:2px 3px}#ptt input{width:100%;box-sizing:border-box;padding:4px 6px;min-width:0}#ptt th input{padding:3px 5px}
@@ -12537,7 +12458,7 @@ async function load(){const j=await state();if(!j||!j.ready){setTimeout(load,150
 // ---------- 畫面 ----------
 function ov(){const o=S.ov;if(!o)return"載入中…";const h=o.home;
  return`<div class="g"><div class="c"><div class="m">門市數量</div><div class="k">${h.stores}</div></div><div class="c"><div class="m">撤店</div><div class="k">${h.closed}</div></div><div class="c"><div class="m">新開</div><div class="k">${h.new}</div></div><div class="c"><div class="m">裝潢中</div><div class="k">${h.deco}</div></div><div class="c"><div class="m">暫歇中</div><div class="k">${h.pause}</div></div></div>
-<div class="g"><div class="c"><div class="m">${E(h.quarter)} 季保養進度</div><div class="k">${E(h.pct)}</div></div><div class="c"><div class="m">PM 完工</div><div class="k" style="color:var(--ok)">${h.done}</div></div><div class="c"><div class="m">PM 剩餘門市</div><div class="k" style="color:var(--wa)">${h.left}</div></div><div class="c"><div class="m">本季報修累計</div><div class="k">${h.reports}</div></div></div>
+<div class="g"><div class="c"><div class="m">${E(h.quarter)} 季保養進度</div><div class="k">${E(h.pct)}</div></div><div class="c"><div class="m">PM 完工</div><div class="k" style="color:var(--ok)">${h.done}</div></div><div class="c"><div class="m">PM 剩餘門市</div><div class="k" style="color:var(--wa)">${h.left}</div></div><div class="c"><div class="m">本季報修累計</div><div class="k">${h.reports}</div><div style="margin-top:6px"><button class="s" data-a="rhist">歷史紀錄</button></div></div></div>
 <div class="c"><h2>各工程師</h2>${o.engineers.map(e=>bar(e.name,e.done,e.quarter,e.pct)).join("")}</div>
 <div class="c m">報修累計區間：<b>${E(h.range[0])} ～ ${E(h.range[1])}</b>　｜　執行中的專案：<b>${E(h.projects.filter(x=>x&&x!=="--").join("、")||"（無）")}</b>　<button class="s" data-a="tab" data-i="hp">到「首頁設定」修改</button></div>
 <div class="c m">版本號（網站用來判斷是否更新）：<b>${E(o.version)}</b>　｜　數字為「上次儲存」時的結果；有未儲存的修改時，按「儲存並重算」才會更新。</div>`}
@@ -12650,6 +12571,15 @@ const A={tab:async i=>{S.tab=i;S.arm="";S.detail=null;await load()},
  eedit:i=>{const x=S.events.find(e=>e.row==i);S.ev={row:+i,d:x};scrollTo(0,0)},ecopy:i=>{const x={...S.events.find(e=>e.row==i)};S.ev={row:null,d:x};scrollTo(0,0)},ecancel:()=>{S.ev={row:null,d:{}}},
  edel:async i=>{if(S.arm!=="e"+i){S.arm="e"+i;return}S.arm="";const r=await api("/api/op/event_delete",{row:i});toast(r.msg);await load()},
  openx:async()=>{const n=(S.pend||[]).length+draftCount();const r=await api("/api/open_xlsx",{});if(r&&!r.error)toast("已開啟 data.xlsx"+(n?"（還有 "+n+" 項未儲存，Excel 裡看不到）":"")+"。Excel 開著時請勿按「儲存並重算」；改完請先關閉 Excel 再重新讀取",1);return false},
+ rhist:async()=>{let d;try{d=await api("/api/report_history")}catch(e){toast(e.message,1);return false}
+  const ys=d.years.length?d.years:[new Date().getFullYear()],cy=+d.today.slice(0,4),cq=Math.floor((+d.today.slice(5,7)-1)/3)+1;let y=ys.includes(cy)?cy:ys[ys.length-1];
+  const el=document.createElement("div");el.id="rhov";document.body.appendChild(el);
+  const draw=()=>{const a=d.data[y]||[0,0,0,0],t=a.reduce((p,c)=>p+c,0),mx=Math.max(1,...a);
+   el.innerHTML=`<div class="ov"><div class="box"><h2>報修累計歷史紀錄</h2><div class="f" style="margin-bottom:8px">${ys.map(v=>`<button class="${v===y?"p":""}" data-yy="${v}">${v}</button>`).join("")}</div>
+   <div class="g">${a.map((n,i)=>`<div class="c"><div class="m">PMQ${i+1}（${i*3+1}～${i*3+3} 月）${y===cy&&i+1===cq?" · 本季":""}</div><div class="k">${n}</div><div style="height:6px;border-radius:3px;background:var(--ok);width:${Math.round(n/mx*100)}%;margin-top:6px"></div></div>`).join("")}</div>
+   <div class="m" style="margin-top:8px">${y} 年合計：<b>${t}</b> 件　｜　條件：IM「工作類別」＝維修，依 X 欄（離場時間）的日期，按日曆季分（Q1＝1～3月、Q2＝4～6月…）${d.nodate?`　｜　有 ${d.nodate} 筆日期無法判讀，未計入`:""}</div>
+   <div class="f" style="margin-top:10px"><button class="p" id="rhx">關閉</button></div></div></div>`;
+   el.querySelectorAll("[data-yy]").forEach(b=>b.onclick=()=>{y=+b.dataset.yy;draw()});el.querySelector("#rhx").onclick=()=>el.remove()};draw();return false},
  quit:async()=>{const n=(S.pend||[]).length+draftCount();if(S.arm!=="quit"){S.arm="quit";toast(n?"還有 "+n+" 項未儲存的修改，結束後會消失。再按一次「結束程式」確認":"再按一次「結束程式」確認",1);return false}S.arm="";await api("/api/quit",{});document.body.innerHTML='<div style="padding:40px;font-size:18px">PM 保養管理已結束，可以關閉這個分頁。要再使用請重新雙擊「PM_start.vbs」。</div>';return false},
  discard:async()=>{if(S.arm!=="disc"){S.arm="disc";toast("再按一次「放棄變更」確認：未儲存的修改都會消失",1);return}S.arm="";await api("/api/discard",{});DR={home:{},base:{},clr:DR.clr,hubDirty:false,partsDirty:false};toast("已放棄變更並重新讀取");S.detail=null;await load()},
  reload:async()=>{const n=(S.pend||[]).length+draftCount();if(n&&S.arm!=="reload"){S.arm="reload";toast(`有 ${n} 項未儲存的修改，重新讀取會全部放棄。請再按一次確認`,1);return}S.arm="";await api("/api/reload",{});DR={home:{},base:{},clr:DR.clr,hubDirty:false,partsDirty:false};toast("已重新讀取 data.xlsx");S.detail=null;await load()},
@@ -13263,11 +13193,11 @@ document.addEventListener('DOMContentLoaded', function () {
 </script>
 
 
-===== FILE: templates\_store_map.html (lines=384, sha=f01aef79) =====
+===== FILE: templates\_store_map.html (lines=490, sha=0ea748e6) =====
 <!-- === 門市地圖（由 personal.html 引入，放在「門市地址」上方）===
      座標、備註、PM 狀態存在 Google Sheet「門市地圖」分頁（所有人共用）。
      圖釘顏色（藍＝已 PM）優先順序：
-       ① 門市列表的「門市狀態」有值且不是「未保養」→ 藍色（以 data.xlsx 為準，不需按鈕）
+       ① 門市列表的「門市狀態」不是「未保養」（已保養的門市狀態為空白）→ 藍色（以 data.xlsx 為準，不需按鈕）
        ② 否則看本季是否按過「已PM」→ 藍色；只有本季標記的才算，所以每季第一天（1/1、4/1、7/1、10/1）起自動回到紅色 -->
 <h2 id="sm-title">
   <button type="button" id="smToggle" aria-expanded="true" aria-controls="smBody" style="margin-right: 8px;" title="顯示／隱藏門市地圖">▼</button>
@@ -13279,22 +13209,39 @@ document.addEventListener('DOMContentLoaded', function () {
     <label class="sm-area">區域
       <select id="smArea"></select>
     </label>
+    <div class="sm-search">
+      <input type="search" id="smSearch" placeholder="🔍 搜尋門市（店名或店編，不用全名）" autocomplete="off"
+             role="combobox" aria-expanded="false" aria-controls="smResults" aria-autocomplete="list">
+      <ul id="smResults" class="sm-results" role="listbox" hidden></ul>
+    </div>
     <span class="sm-legend">
       <span class="sm-dot" style="background:#dc2626"></span>本季未 PM <b id="smCntRed">0</b>
       <span class="sm-dot" style="background:#2563eb; margin-left:10px;"></span>本季已 PM <b id="smCntBlue">0</b>
     </span>
     <span class="sm-status" id="smStatus"></span>
   </div>
-  <div class="sm-hint">藍色：門市列表的門市狀態不是「未保養」，或本季已在地圖按「已PM」（每季第一天自動回到紅色）。</div>
+  <div class="sm-hint">藍色：門市列表已保養（門市狀態不是「未保養」），或本季已在地圖按「已PM」（每季第一天自動回到紅色）。</div>
   <div id="smMap" class="sm-map"><div class="sm-placeholder" id="smPlaceholder">地圖載入中…</div></div>
   <div class="sm-fail" id="smFail" style="display:none;"></div>
 </div>
 
 <style>
+  .sm-section { margin-top: 24px; }
   .sm-title-text { cursor: pointer; user-select: none; }
   .sm-bar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin: 0 0 8px 0; font-size: 14px; color: #334155; }
   .sm-area { display: flex; align-items: center; gap: 6px; font-weight: bold; }
   .sm-area select { padding: 6px 8px; font-size: 15px; border: 1px solid #94a3b8; border-radius: 6px; background: #fff; color: #1e293b; min-width: 160px; }
+  .sm-search { position: relative; flex: 0 1 300px; min-width: 200px; }
+  .sm-search input { width: 100%; box-sizing: border-box; padding: 7px 10px; font-size: 15px; border: 1px solid #94a3b8; border-radius: 6px; }
+  .sm-results { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 50; list-style: none; margin: 0; padding: 4px 0;
+    background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.15); max-height: 320px; overflow-y: auto; }
+  .sm-results li { padding: 8px 12px; cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .sm-results li.active, .sm-results li:hover { background: #eff6ff; }
+  .sm-results li .rid { font-weight: bold; color: #1e293b; min-width: 3.5em; }
+  .sm-results li .rname { flex: 1 1 auto; color: #1e293b; }
+  .sm-results li .rarea { color: #64748b; font-size: 12px; white-space: nowrap; }
+  .sm-results li mark { background: #fde68a; color: inherit; padding: 0; }
+  .sm-results li.empty { color: #64748b; cursor: default; background: none; }
   .sm-legend { display: inline-flex; align-items: center; gap: 4px; }
   .sm-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; }
   .sm-status { color: #64748b; font-size: 13px; }
@@ -13330,6 +13277,8 @@ document.addEventListener('DOMContentLoaded', function () {
   @media (max-width: 768px) {
     .sm-map { height: 60vh; }
     .sm-area select { font-size: 16px; }
+    .sm-search { flex: 1 1 100%; }
+    .sm-search input { font-size: 16px; }
     .sm-bar { gap: 6px 12px; }
   }
 </style>
@@ -13488,7 +13437,7 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!s.status_done) btns.appendChild(bPm);          // 門市狀態已不是「未保養」→ 以門市列表為準，不需要按鈕
     box.appendChild(btns);
     let pmText, pmDone;
-    if (s.status_done) { pmDone = true; pmText = '🔵 門市狀態：' + s.status + '（依門市列表，視為已 PM）'; }
+    if (s.status_done) { pmDone = true; pmText = '🔵 門市列表已保養' + (s.status ? '（門市狀態：' + s.status + '）' : '') + '，視為已 PM'; }
     else if (st.pm) { pmDone = true; pmText = '🔵 本季已 PM（' + (st.pm_by || '—') + '　' + (st.pm_at || '') + '）'; }
     else { pmDone = false; pmText = '🔴 本季尚未 PM'; }
     box.appendChild(el('div', 'sm-iw-pm ' + (pmDone ? 'done' : 'todo'), pmText));
@@ -13536,6 +13485,93 @@ document.addEventListener('DOMContentLoaded', function () {
       .then(function () { it.state.lat = p.lat; it.state.lng = p.lng; it.state.source = 'manual'; it.state.geo_addr = s.addr; setStatus('✅ 已儲存 ' + s.id + ' ' + s.name + ' 的圖釘位置'); })
       .catch(function (e) { setStatus('圖釘位置儲存失敗：' + e.message, true); });
   }
+
+  // ===== 門市搜尋（模糊比對：店編／店名；字不用連續，依序出現即可）=====
+  const searchEl = document.getElementById('smSearch'), resultsEl = document.getElementById('smResults');
+  let results = [], activeIdx = -1;
+  function norm(t) { return String(t || '').toLowerCase().replace(/\s+/g, ''); }
+  function scoreOf(s, q) {
+    const id = norm(s.id), name = norm(s.name);
+    if (id === q) return 100;
+    if (id.startsWith(q) || name.startsWith(q)) return 80;
+    if (id.indexOf(q) >= 0 || name.indexOf(q) >= 0) return 60;
+    // 依序出現：例如「五泰」→「五股成泰店」
+    let i = 0; for (const ch of name) { if (ch === q[i]) i++; if (i === q.length) return 30; }
+    return 0;
+  }
+  function highlight(text, q) {
+    // 把相符的字標起來（連續相符整段標示，否則逐字標示）
+    const frag = document.createDocumentFragment(), t = String(text);
+    const pos = t.toLowerCase().indexOf(q);
+    if (pos >= 0) {
+      frag.appendChild(document.createTextNode(t.slice(0, pos)));
+      const m = document.createElement('mark'); m.textContent = t.slice(pos, pos + q.length); frag.appendChild(m);
+      frag.appendChild(document.createTextNode(t.slice(pos + q.length)));
+      return frag;
+    }
+    let i = 0;
+    for (const ch of t) {
+      if (i < q.length && ch.toLowerCase() === q[i]) { const m = document.createElement('mark'); m.textContent = ch; frag.appendChild(m); i++; }
+      else frag.appendChild(document.createTextNode(ch));
+    }
+    return frag;
+  }
+  function closeResults() { resultsEl.hidden = true; searchEl.setAttribute('aria-expanded', 'false'); activeIdx = -1; }
+  function renderResults() {
+    const q = norm(searchEl.value);
+    resultsEl.innerHTML = '';
+    if (!q) { closeResults(); return; }
+    results = STORES.map(function (s) { return { s: s, sc: scoreOf(s, q) }; })
+      .filter(function (x) { return x.sc > 0; })
+      .sort(function (a, b) { return b.sc - a.sc || a.s.name.length - b.s.name.length; })
+      .slice(0, 12).map(function (x) { return x.s; });
+    if (!results.length) {
+      const li = document.createElement('li'); li.className = 'empty'; li.textContent = '找不到符合的門市'; resultsEl.appendChild(li);
+    }
+    results.forEach(function (s, i) {
+      const li = document.createElement('li'); li.setAttribute('role', 'option'); li.dataset.i = i;
+      const it = S[s.id];
+      const dot = document.createElement('span'); dot.className = 'sm-dot';
+      dot.style.background = it && it.marker ? (isBlue(it) ? '#2563eb' : '#dc2626') : '#cbd5e1';
+      const rid = document.createElement('span'); rid.className = 'rid'; rid.appendChild(highlight(s.id, q));
+      const rn = document.createElement('span'); rn.className = 'rname'; rn.appendChild(highlight(s.name, q));
+      const ra = document.createElement('span'); ra.className = 'rarea'; ra.textContent = s.district + (it && it.marker ? '' : '（無法定位）');
+      li.appendChild(dot); li.appendChild(rid); li.appendChild(rn); li.appendChild(ra);
+      li.addEventListener('mousedown', function (e) { e.preventDefault(); pick(i); });   // mousedown：搶在輸入框失焦前觸發
+      resultsEl.appendChild(li);
+    });
+    activeIdx = results.length ? 0 : -1; markActive();
+    resultsEl.hidden = false; searchEl.setAttribute('aria-expanded', 'true');
+  }
+  function markActive() {
+    [].forEach.call(resultsEl.children, function (li, i) { li.classList.toggle('active', i === activeIdx); });
+    const a = resultsEl.children[activeIdx]; if (a && a.scrollIntoView) a.scrollIntoView({ block: 'nearest' });
+  }
+  function pick(i) {
+    const s = results[i]; if (!s) return;
+    closeResults(); searchEl.value = s.id + ' ' + s.name; searchEl.blur();
+    focusStore(s.id);
+  }
+  function focusStore(id) {
+    const it = S[id];
+    if (!map || !it) return;
+    if (!it.marker) { setStatus(id + ' ' + it.store.name + ' 的地址無法定位，地圖上沒有圖釘', true); return; }
+    if (!visible(it.store)) { areaSel.value = it.store.district; lsSet(AREA_KEY, areaSel.value); applyArea(false); }
+    map.setZoom(17); map.panTo ? map.panTo(posOf(it.marker)) : map.setCenter(posOf(it.marker));
+    openInfo(id);
+    if (mapEl.scrollIntoView) mapEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  searchEl.addEventListener('input', renderResults);
+  searchEl.addEventListener('focus', function () { if (searchEl.value.trim()) { searchEl.select(); renderResults(); } });
+  searchEl.addEventListener('blur', function () { setTimeout(function () { if (document.activeElement !== searchEl) closeResults(); }, 120); });
+  searchEl.addEventListener('keydown', function (e) {
+    if (e.isComposing) return;                       // 注音輸入選字中不攔截
+    if (resultsEl.hidden && e.key === 'ArrowDown') { renderResults(); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (results.length) { activeIdx = (activeIdx + 1) % results.length; markActive(); } }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (results.length) { activeIdx = (activeIdx - 1 + results.length) % results.length; markActive(); } }
+    else if (e.key === 'Enter') { e.preventDefault(); if (activeIdx >= 0) pick(activeIdx); }
+    else if (e.key === 'Escape') { closeResults(); }
+  });
 
   // ===== 地址 → 座標（只對還沒有座標、或地址改過的門市；結果存回 Google Sheet 共用）=====
   // 使用回呼（callback）寫法：各版本的 Google 地圖都支援；新版若同時回傳 Promise，也把它的錯誤吃掉避免重複報錯
@@ -16539,7 +16575,7 @@ h2 { color: #222; margin-bottom: 5px; }
 
 {% endblock %}
 
-===== FILE: templates\layout.html (lines=398, sha=ec9ef5b2) =====
+===== FILE: templates\layout.html (lines=398, sha=6397e90e) =====
 <!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -16795,7 +16831,7 @@ h2 { color: #222; margin-bottom: 5px; }
 {% elif report_page %}
   報修查詢
 {% elif personal_page %}
-  PMQ3 個人查詢: {{ personal_page }}
+  {{ PMQ_LABEL|default('PMQ') }} 個人查詢: {{ personal_page }}
 {% elif calendar_page %}
   部門排程表
 {% elif home_page %}
@@ -17164,7 +17200,7 @@ document.addEventListener("DOMContentLoaded", function() {
 </script>
 {% endblock %}
 
-===== FILE: templates\personal.html (lines=266, sha=1891c20c) =====
+===== FILE: templates\personal.html (lines=266, sha=183cae97) =====
 {% extends "layout.html" %}
 
 {% block content %}
@@ -17205,7 +17241,14 @@ document.addEventListener("DOMContentLoaded", function() {
         </div>
     {% endif %}
 
-    <!-- 個人行事曆（季保養進度下方） -->
+    <!-- 門市地圖（季保養進度下方、個人行事曆上方） -->
+    {% if map_stores %}
+    <div class="sm-section">
+        {% include "_store_map.html" %}
+    </div>
+    {% endif %}
+
+    <!-- 個人行事曆（門市地圖下方） -->
     <div class="pc-section">
         {% include "_personal_calendar.html" %}
     </div>
@@ -17213,7 +17256,7 @@ document.addEventListener("DOMContentLoaded", function() {
 	{% if show_unfinished %}
 		<h2>
 			<button onclick="toggleSection('unfinished-content', event)" style="margin-right: 8px;">▶</button>
-			PMQ3需補單門市
+			{{ PMQ_PREV_LABEL|default('PMQ') }}需補單門市
 		</h2>
 
 		<div id="unfinished-content" style="display: block;" class="table-container">
@@ -17302,13 +17345,6 @@ document.addEventListener("DOMContentLoaded", function() {
 			</table>
 
 		</div>
-	{% endif %}
-
-	{% if map_stores %}
-	<!-- 門市地圖（門市地址上方） -->
-	<div class="sm-section">
-		{% include "_store_map.html" %}
-	</div>
 	{% endif %}
 
 	{% if show_ads %}
