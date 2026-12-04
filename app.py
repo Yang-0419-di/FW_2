@@ -102,7 +102,12 @@ app.register_blueprint(billing_bp)
 # ====== 人員設定提供給所有模板（modules/staff.py 為唯一來源）======
 @app.context_processor
 def inject_staff():
-    return {'STAFF': STAFF_CFG.STAFF, 'STAFF_DEFAULT_COLOR': STAFF_CFG.DEFAULT_COLOR, 'STAFF_PAST_COLOR': STAFF_CFG.PAST_COLOR}
+    # 依台灣時間的月份判斷季別：1–3 月 Q1、4–6 月 Q2、7–9 月 Q3、10–12 月 Q4
+    #   PMQ_LABEL     ：本季（置頂標題用），例如 12 月 → PMQ4
+    #   PMQ_PREV_LABEL：上一季（補單門市用），例如 12 月 → PMQ3；1–3 月 → PMQ4（前一年第 4 季）
+    q = (store_map.now_tw().month - 1) // 3 + 1
+    return {'STAFF': STAFF_CFG.STAFF, 'STAFF_DEFAULT_COLOR': STAFF_CFG.DEFAULT_COLOR, 'STAFF_PAST_COLOR': STAFF_CFG.PAST_COLOR,
+            'PMQ_LABEL': f'PMQ{q}', 'PMQ_PREV_LABEL': f'PMQ{4 if q == 1 else q - 1}'}
 
 # ====== 字型設定（支援中文） ======
 font_path = os.path.join(BASE_DIR, "fonts", "NotoSansCJKtc-Regular.otf")

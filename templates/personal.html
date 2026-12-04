@@ -53,7 +53,7 @@
 	{% if show_unfinished %}
 		<h2>
 			<button onclick="toggleSection('unfinished-content', event)" style="margin-right: 8px;">▶</button>
-			PMQ3需補單門市
+			{{ PMQ_PREV_LABEL|default('PMQ') }}需補單門市
 		</h2>
 
 		<div id="unfinished-content" style="display: block;" class="table-container">
