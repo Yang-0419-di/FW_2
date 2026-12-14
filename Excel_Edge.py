@@ -3,7 +3,11 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.edge.service import Service as EdgeService
-from selenium.common.exceptions import TimeoutException
+from selenium.common.exceptions import TimeoutException, SessionNotCreatedException
+import re
+import subprocess
+import zipfile
+import urllib.request
 import os
 import time
 import shutil
@@ -57,15 +61,76 @@ options.add_argument('--no-sandbox')
 options.add_argument('--ignore-certificate-errors')   # 略過 SSL 憑證錯誤
 options.add_argument('--allow-insecure-localhost')  # 允許不安全的本地連線
 
+
+# ===============================
+# Edge 驅動版本自動對齊（Edge 自動更新後，驅動版本不符就會無法啟動）
+# ===============================
+def _edge_version():
+    """讀取已安裝的 Edge 版本，例如 159.0.4402.55；讀不到回傳 None。"""
+    try:
+        import winreg
+        for root, key in ((winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Edge\BLBeacon"),
+                          (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Edge\BLBeacon"),
+                          (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Edge\BLBeacon")):
+            try:
+                with winreg.OpenKey(root, key) as k:
+                    v = winreg.QueryValueEx(k, "version")[0]
+                    if re.fullmatch(r"\d+(\.\d+){3}", v): return v
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    for base in (r"C:\Program Files (x86)\Microsoft\Edge\Application", r"C:\Program Files\Microsoft\Edge\Application"):
+        if os.path.isdir(base):
+            vs = [d for d in os.listdir(base) if re.fullmatch(r"\d+(\.\d+){3}", d)]
+            if vs: return max(vs, key=lambda x: tuple(map(int, x.split("."))))
+    return None
+
+
+def _driver_version(path):
+    try:
+        out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=15).stdout
+        m = re.search(r"(\d+\.\d+\.\d+\.\d+)", out); return m.group(1) if m else None
+    except Exception:
+        return None
+
+
+def ensure_edge_driver(path):
+    """驅動主版本與 Edge 不同時，自動從微軟官方下載相同版本的驅動並替換（舊檔備份為 .bak）。"""
+    ev = _edge_version(); dv = _driver_version(path) if os.path.exists(path) else None
+    print(f"Edge 版本：{ev or '讀取不到'}；驅動版本：{dv or '沒有驅動'}")
+    if ev and dv and ev.split(".")[0] == dv.split(".")[0]: return
+    if not ev:
+        print("⚠️ 讀不到 Edge 版本，略過驅動檢查"); return
+    url = f"https://msedgedriver.microsoft.com/{ev}/edgedriver_win64.zip"
+    print(f"🔄 下載對應版本的 Edge 驅動：{url}")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".download.zip"
+        with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as f: shutil.copyfileobj(r, f)
+        with zipfile.ZipFile(tmp) as z:
+            name = next(n for n in z.namelist() if n.lower().endswith("msedgedriver.exe"))
+            data = z.read(name)
+        if os.path.exists(path): shutil.copy2(path, path + ".bak")
+        with open(path, "wb") as f: f.write(data)
+        os.remove(tmp)
+        print(f"✅ Edge 驅動已更新為 {_driver_version(path) or ev}")
+    except Exception as e:
+        print(f"⚠️ 自動下載驅動失敗：{e}")
+        print(f"   可手動下載 {url}，解壓縮後把 msedgedriver.exe 放到 {path}")
+
 failures = []
 
 try:
     # 使用本地指定的離線 msedgedriver
     driver_path = r"D:\tools\msedgedriver.exe"
-    if not os.path.exists(driver_path):
-        sys.exit(f"❌ 找不到 Edge 驅動程式，請確認檔案是否存在於：{driver_path}")
-
-    driver = webdriver.Edge(service=EdgeService(driver_path), options=options)
+    ensure_edge_driver(driver_path)
+    try:
+        driver = webdriver.Edge(service=EdgeService(driver_path), options=options)
+    except SessionNotCreatedException as e:
+        # 版本還是對不上（例如無法下載）→ 改用 Selenium 內建的驅動管理再試一次
+        print(f"⚠️ 本機驅動無法啟動 Edge，改用 Selenium 自動管理驅動再試一次（{str(e).splitlines()[0]}）")
+        driver = webdriver.Edge(options=options)
     wait = WebDriverWait(driver, 30)
 
     # ===============================
